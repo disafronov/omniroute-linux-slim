@@ -93,7 +93,7 @@ Starting from the base image, this build removes:
 | Removed | Bytes | Why it is safe |
 | --- | ---: | --- |
 | `docs/i18n` | 422 MB | Localized copy of the documentation. The built dashboard embeds the docs it serves; responses for en/pt-BR/de/ja/zh-CN docs routes are byte-identical with and without this tree. English docs are kept. |
-| `onnxruntime-node`, `onnxruntime-web`, `onnxruntime-common`, `@huggingface/transformers`, `js-tiktoken` | 472 MB | The optional `ml-runtime` pack (local SLM prompt compression and transformer embeddings). Not part of the default feature set; the code degrades gracefully when the pack is absent. |
+| `onnxruntime-node`, `onnxruntime-web`, `onnxruntime-common`, `@huggingface/transformers`, `js-tiktoken` | 472 MB | The optional `ml-runtime` pack (local in-process SLM prompt compression and local transformer embeddings). Not part of the default feature set; the code fails open when the pack is absent. |
 | `playwright`, `playwright-core` | 13.4 MB | The optional `browser-runtime` pack (web-cookie providers). Already incomplete in the base flavor - upstream ships those providers in the `-web` image. |
 | `@ngrok/ngrok-linux-*-musl` | 11.1 MB | musl build of the ngrok helper. This image is glibc (Wolfi); the musl binary can never load. |
 | `*.map`, `*.d.ts` | 68.6 MB | Source maps and TypeScript declarations. They are build-time debugging aids and are never loaded by Node.js at runtime. |
@@ -103,10 +103,21 @@ binding is touched. `better-sqlite3`, `sql.js`, `sharp`, `wreq-js` bindings,
 tiktoken data and the full `node_modules` traced closure stay as upstream built
 them.
 
-Features that are *not* available because of the removed optional packs:
+Runtime metadata is reconstructed from the pinned image (`USER`, `ENV`,
+`ENTRYPOINT`, `CMD`, `WORKDIR`, `EXPOSE`, `HEALTHCHECK` and OCI labels). The only
+intentional deviation is the `HEALTHCHECK` start period (180s instead of
+upstream's 15s), so first-boot SQLite migrations cannot mark a healthy container
+unhealthy.
 
-- local SLM prompt compression (`@atjsh/llmlingua-2`) and transformer-based
-  memory embeddings;
+Features affected by the removed optional packs:
+
+- local in-process SLM prompt compression (`@atjsh/llmlingua-2`) and local
+  transformer memory embeddings. Both fail open: the server keeps running,
+  `/api/memory/engine-status` reports embeddings as unavailable (keyword/FTS5
+  search and sqlite-vec storage still work), and the LLMLingua sidecar can still
+  be installed on demand into `DATA_DIR/services/llmlingua` through the upstream
+  services API (`/api/services/llmlingua/*`) - the image keeps npm and that
+  installer;
 - browser-automation providers (Gemini Web, Claude Web/Turnstile) - which also
   require the `-web` flavor's Chromium.
 
@@ -117,15 +128,22 @@ migrations, auth, MCP/A2A, tunnels, CLI runners) is unchanged.
 
 | Metric | Upstream `3.8.55` amd64 | This image |
 | --- | ---: | ---: |
-| Compressed registry size | 527,836,915 B (manifest layers) | ~227,585,185 B |
-| Unpacked tree (`du`) | 1.7 GB | 746 MB |
+| Compressed registry size | 527,836,915 B (manifest layers) | ~228 MB (`tar` + `gzip -6`) |
+| Unpacked layer | 1.7 GB (`du`) | ~746 MB (`tar`; 764 MB `du`) |
 | Layers | 21 | 1 |
 | Reduction | - | ~57% compressed |
 
-The upstream size is read from the registry manifest. The slim size is measured
-locally by `tar` + `gzip -6` of the exact curated rootfs (the final image is a
-single copied layer), so the pushed layer may differ by a small amount; the CI
-build reports the actual artifact size for every pull request.
+The upstream size is read from the registry manifest, the slim sizes from the
+exact curated rootfs (the final image is a single copied layer). CI reports
+`docker image inspect .Size` = 230,477,550 B for the built artifact; that figure
+tracks the compressed size rather than the 746 MB unpacked layer. The remaining
+large trees are `.build/next` 281 MB (server 250 MB, static 31 MB),
+`node_modules` 267 MB and `/usr` 193 MB (Node.js, npm, ICU).
+
+Dive's cross-layer waste metric is zero by construction here: the image has a
+single layer, so no file is shipped twice. Dive itself was not run because this
+development environment has no container engine; the layer inventory above was
+measured by unpacking the pinned upstream image directly.
 
 ## Tests
 
@@ -138,11 +156,15 @@ build reports the actual artifact size for every pull request.
 - an actual routed request and an SSE stream through a deterministic mock
   provider (`tests/mock-provider.mjs`, wired in through OmniRoute's self-hosted
   OpenAI-compatible entry);
-- API key persistence.
+- API key persistence;
+- optional-pack degradation: the compression engine catalog, memory health and
+  engine status, and the LLMLingua sidecar installer status still answer after
+  the ML/browser packs are removed.
 
 `.github/workflows/smoke.yml` builds the image, runs the smoke test inside the
-container as the non-root user, checks that `/app/data` is writable, restarts
-the container to verify persistence, and asserts a graceful shutdown.
+container as the non-root user, checks that `/app/data` is writable, executes the
+image's `HEALTHCHECK` command, restarts the container to verify persistence, and
+asserts a graceful shutdown.
 
 Run it locally against a built container:
 
@@ -160,7 +182,11 @@ tests/smoke.sh http://127.0.0.1:20128
 
 - arm64: the Dockerfile is architecture-agnostic and the upstream digest is a
   multi-arch index, but only amd64 is built and smoke-tested in CI.
-- Optional packs and browser providers: intentionally unsupported (see above).
+- `wreq-js` native transport: the binding is present in the image, but the
+  smoke test does not exercise a provider that routes through it.
+- Optional packs and browser providers: the in-process ML pack and the browser
+  providers are absent (see above); the LLMLingua sidecar install path was
+  checked for availability but not exercised end to end.
 - Incremental pull savings between versions: not measured. A single flattened
   layer improves cold pulls but removes layer reuse between releases; if that
   trade-off matters for your deployment, the upstream multi-layer image is the
@@ -168,5 +194,5 @@ tests/smoke.sh http://127.0.0.1:20128
 
 ## License
 
-OmniRoute is MIT-licensed. The upstream `LICENSE` and third-party notices stay
-inside the image; see [LICENSE](LICENSE) in this repository as well.
+OmniRoute is MIT-licensed; its `LICENSE` and third-party notices stay inside the
+image. This packaging repository is Apache-2.0 licensed - see [LICENSE](LICENSE).

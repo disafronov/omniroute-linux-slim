@@ -84,6 +84,17 @@ if [ -n "$KEY" ]; then
   grep -q "${KEY:0:10}" "$TMP/body" && ok "created key persisted in list" || no "created key persisted in list"
 fi
 
+# The slim image drops the optional ML/browser packs. These endpoints must
+# still answer: the engine catalog loads, memory keeps working on its SQLite
+# backends, and the on-demand LLMLingua sidecar installer stays reachable.
+echo "== optional pack degradation =="
+check "compression engines" 200 "$(status -H "Authorization: Bearer $KEY" "$BASE_URL/api/compression/engines")"
+grep -q '"llmlingua"' "$TMP/body" && ok "llmlingua engine catalogued" || no "llmlingua engine catalogued"
+check "memory health" 200 "$(status -H "Authorization: Bearer $KEY" "$BASE_URL/api/memory/health")"
+grep -q '"working":true' "$TMP/body" && ok "memory backend working" || no "memory backend working"
+check "memory engine status" 200 "$(status -H "Authorization: Bearer $KEY" "$BASE_URL/api/memory/engine-status")"
+check "llmlingua installer status" 200 "$(status -H "Authorization: Bearer $KEY" "$BASE_URL/api/services/llmlingua/status")"
+
 echo
 echo "passed: $pass  failed: $fail"
 [ "$fail" = 0 ]

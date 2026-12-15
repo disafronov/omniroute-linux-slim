@@ -72,6 +72,9 @@ jobs:
           SMOKE_KEY_FILE: ${{ github.workspace }}/smoke-key
         run: bash tests/smoke.sh http://127.0.0.1:20128
 
+      - name: Verify healthcheck command
+        run: docker exec omniroute-slim node healthcheck.mjs
+
       - name: Verify data volume permissions
         run: |
           if docker logs omniroute-slim 2>&1 | grep -q 'not writable'; then

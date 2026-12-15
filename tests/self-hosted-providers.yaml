@@ -1,0 +1,8 @@
+# Points OmniRoute's self-hosted OpenAI-compatible entry at the deterministic
+# mock provider (tests/mock-provider.mjs) so the smoke test can exercise real
+# routing and streaming without provider credentials.
+providers:
+  - id: mock
+    kind: openai
+    baseUrl: http://127.0.0.1:21020/v1
+    model: mock-model

@@ -1,0 +1,112 @@
+name: Smoke
+
+"on":
+  pull_request:
+    branches:
+      - main
+      - rc
+  push:
+    branches:
+      - main
+      - rc
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smoke-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: "Build and smoke test"
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Build image
+        run: docker build --platform linux/amd64 --tag omniroute-slim:smoke .
+
+      - name: Report image size
+        run: |
+          echo "unpacked size: $(docker image inspect --format '{{.Size}}' omniroute-slim:smoke) bytes"
+          docker image inspect --format '{{json .Config.Env}}' omniroute-slim:smoke
+
+      - name: Verify non-root runtime user
+        run: |
+          uid=$(docker run --rm omniroute-slim:smoke id -u)
+          echo "runtime uid: $uid"
+          test "$uid" = "1000"
+
+      - name: Start mock provider
+        run: |
+          node tests/mock-provider.mjs > mock.log 2>&1 &
+          echo $! > mock.pid
+          for _ in $(seq 1 30); do
+            curl -sf http://127.0.0.1:21020/v1/models > /dev/null && exit 0
+            sleep 1
+          done
+          cat mock.log
+          exit 1
+
+      - name: Start OmniRoute
+        run: |
+          docker run --detach --name omniroute-slim --network host \
+            --env OMNIROUTE_SELF_HOSTED_PROVIDERS_FILE=/run/mock-providers.yaml \
+            --volume "$PWD/tests/self-hosted-providers.yaml:/run/mock-providers.yaml:ro" \
+            --volume omniroute-smoke-data:/app/data \
+            omniroute-slim:smoke
+          for _ in $(seq 1 180); do
+            curl -sf http://127.0.0.1:20128/healthz > /dev/null && exit 0
+            docker inspect --format '{{.State.Running}}' omniroute-slim | grep -q true || break
+            sleep 2
+          done
+          docker logs omniroute-slim
+          exit 1
+
+      - name: Run smoke test
+        env:
+          SMOKE_KEY_FILE: ${{ github.workspace }}/smoke-key
+        run: bash tests/smoke.sh http://127.0.0.1:20128
+
+      - name: Verify data volume permissions
+        run: |
+          if docker logs omniroute-slim 2>&1 | grep -q 'not writable'; then
+            echo "::error::/app/data is not writable by the runtime user"
+            exit 1
+          fi
+
+      - name: Verify persistence across restart
+        run: |
+          key=$(cat smoke-key)
+          docker restart omniroute-slim
+          for _ in $(seq 1 180); do
+            curl -sf http://127.0.0.1:20128/healthz > /dev/null && break
+            sleep 2
+          done
+          curl -sf http://127.0.0.1:20128/api/keys | grep -q "${key:0:10}"
+
+      - name: Verify graceful shutdown
+        run: |
+          docker stop --time 60 omniroute-slim
+          code=$(docker inspect --format '{{.State.ExitCode}}' omniroute-slim)
+          echo "exit code: $code"
+          docker logs omniroute-slim 2>&1 | tail -30
+          docker logs omniroute-slim 2>&1 | grep -q 'Bye'
+          test "$code" = "0"
+
+      - name: Collect logs
+        if: always()
+        run: |
+          docker logs omniroute-slim || true
+          cat mock.log || true
+
+      - name: Clean up
+        if: always()
+        run: |
+          docker rm --force omniroute-slim || true
+          docker volume rm omniroute-smoke-data || true
+          [ -f mock.pid ] && kill "$(cat mock.pid)" || true

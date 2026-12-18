@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-
 # Slim OmniRoute Linux image.
 #
 # The pinned upstream multi-arch image is the source of truth for the runtime:

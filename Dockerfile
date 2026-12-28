@@ -15,7 +15,7 @@
 # The digest below is the OCI index digest, so the same Dockerfile resolves the
 # amd64 or arm64 manifest for the requested platform.
 
-FROM cheaperinference/omniroute:3.8.55@sha256:cf580ab2d06161e1b5ab56fc16474344a6fb6c3dac336c7483052ca95fcaded6 AS upstream
+FROM cheaperinference/omniroute:3.8.56@sha256:8ec985a2da33731839d8c19810cc19736aee9907ef3869800e167918c090aded AS upstream
 
 # ── Curation ──────────────────────────────────────────────────────────────
 # Throwaway stage: deletions made here never reach the final image.
